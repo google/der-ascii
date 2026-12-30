@@ -445,10 +445,17 @@ func TestWrapHex(t *testing.T) {
 		t.Errorf("default output = %q, want %q", got, flat)
 	}
 
-	// An exact multiple must not add an empty literal.
-	input = append([]byte{0x04, 64}, bytes.Repeat(data, 2)...)
-	want = "OCTET_STRING {\n  " + chunk + "\n  " + chunk + "\n}\n"
+	// Use different chunks so a repeated or reordered line fails the test.
+	data = append(data, bytes.Repeat([]byte{0xaa}, 32)...)
+	second := "`" + strings.Repeat("aa", 32) + "`"
+	input = append([]byte{0x04, 64}, data...)
+	want = "OCTET_STRING {\n  " + chunk + "\n  " + second + "\n}\n"
 	if got := f.derToASCII(input); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	// Bare literals have neither braces nor extra indentation.
+	if got, want := f.derToASCII(data), chunk+"\n"+second+"\n"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
