@@ -23,6 +23,11 @@ For the language specification and basic examples, see
 [language.txt](/language.txt). The [samples](/samples) directory includes
 more complex examples from real inputs.
 
+For large public keys and signatures, use `der2ascii -wrap-hex` to split
+hex literals longer than 32 bytes into separate lines. Each line contains
+a complete literal, so the result can be read by existing versions of
+`ascii2der`. Quoted strings and short literals keep their usual formatting.
+
 ## Backwards compatibility
 
 The DER ASCII language itself may be extended over time, but the intention is

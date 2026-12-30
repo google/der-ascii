@@ -35,6 +35,7 @@ var (
 	isPEMAll    = flag.Bool("pem-all", false, "treat the input as PEM and decode all PEM blocks")
 	pemPassword = flag.String("pem-password", "", "password to use when decrypting PEM blocks")
 	isHex       = flag.Bool("hex", false, "treat the input as hex, ignoring punctuation and whitespace")
+	wrapHex     = flag.Bool("wrap-hex", false, "split long hex literals into lines of at most 32 bytes")
 	isArray     = flag.Bool("array", false, "treat the input as a array of comma-separated integers")
 )
 
@@ -171,6 +172,7 @@ func main() {
 		}
 		defer outFile.Close()
 	}
+	f := formatter{wrapHex: *wrapHex}
 	for i, inp := range inputs {
 		if len(inp.comment) > 0 {
 			if i > 0 {
@@ -184,7 +186,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		if _, err := outFile.WriteString(derToASCII(inp.bytes)); err != nil {
+		if _, err := outFile.WriteString(f.derToASCII(inp.bytes)); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing output: %s\n", err)
 			os.Exit(1)
 		}
