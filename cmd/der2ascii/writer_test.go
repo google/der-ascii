@@ -15,6 +15,8 @@
 package main
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/google/der-ascii/internal"
@@ -417,5 +419,42 @@ SEQUENCE {
 }
 
 func TestDERToASCII(t *testing.T) {
-	testConvertFunc(t, "derToASCII", derToASCII, derToASCIITests)
+	testConvertFunc(t, "derToASCII", formatter{}.derToASCII, derToASCIITests)
+}
+
+func TestWrapHex(t *testing.T) {
+	chunk := "`" + strings.Repeat("ff", 32) + "`"
+	data := bytes.Repeat([]byte{0xff}, 32)
+	f := formatter{wrapHex: true}
+
+	// A literal that fits on one line keeps its original layout.
+	input := append([]byte{0x04, 32}, data...)
+	if got, want := f.derToASCII(input), "OCTET_STRING { "+chunk+" }\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	// A BIT STRING keeps the unused-bits count separate from the payload.
+	input = append([]byte{0x30, 36, 0x03, 34, 0}, data...)
+	input = append(input, 0xaa)
+	want := "SEQUENCE {\n  BIT_STRING {\n    `00`\n    " + chunk + "\n    `aa`\n  }\n}\n"
+	if got := f.derToASCII(input); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	flat := "SEQUENCE {\n  BIT_STRING { `00` `" + strings.Repeat("ff", 32) + "aa` }\n}\n"
+	if got := (formatter{}).derToASCII(input); got != flat {
+		t.Errorf("default output = %q, want %q", got, flat)
+	}
+
+	// An exact multiple must not add an empty literal.
+	input = append([]byte{0x04, 64}, bytes.Repeat(data, 2)...)
+	want = "OCTET_STRING {\n  " + chunk + "\n  " + chunk + "\n}\n"
+	if got := f.derToASCII(input); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	// Backticks inside a quoted string are ordinary text.
+	input = append([]byte{0x04, byte(len(chunk))}, chunk...)
+	if got, want := f.derToASCII(input), "OCTET_STRING { \""+chunk+"\" }\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }

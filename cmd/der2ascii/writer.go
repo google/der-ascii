@@ -283,10 +283,48 @@ func startsWithEOC(in []byte) bool {
 	return len(in) >= 2 && in[0] == 0 && in[1] == 0
 }
 
+type formatter struct {
+	wrapHex bool
+}
+
+// addValue writes a primitive element, or bare literals if header is empty.
+// A BIT STRING may have a separate unused-bits byte before the data.
+func (f formatter) addValue(out *bytes.Buffer, indent int, header string, values ...string) {
+	const digits = 2 * 32
+	data := values[len(values)-1]
+	if !f.wrapHex || !strings.HasPrefix(data, "`") || len(data) <= digits+2 {
+		line := strings.Join(values, " ")
+		if header != "" {
+			line = header + " " + line + " }"
+		}
+		addLine(out, indent, line)
+		return
+	}
+
+	// Adjacent hex literals concatenate, so each line can be a complete
+	// token without changing the language or splitting a byte.
+	if header != "" {
+		addLine(out, indent, header)
+		indent++
+	}
+	for _, prefix := range values[:len(values)-1] {
+		addLine(out, indent, prefix)
+	}
+	data = data[1 : len(data)-1]
+	for len(data) > 0 {
+		n := min(len(data), digits)
+		addLine(out, indent, "`"+data[:n]+"`")
+		data = data[n:]
+	}
+	if header != "" {
+		addLine(out, indent-1, "}")
+	}
+}
+
 // derToASCIIImpl disassembles in and writes the result to out with the given
 // indent. If stopAtEOC is true, it will stop after an end-of-contents marker
 // and return the remaining unprocessed bytes of in.
-func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []byte {
+func (f formatter) derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []byte {
 	for len(in) != 0 {
 		if stopAtEOC && startsWithEOC(in) {
 			// The caller will consume the EOC.
@@ -296,7 +334,7 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 		elem, rest, ok := parseElement(in)
 		if !ok {
 			// Nothing more to encode. Write the rest as bytes.
-			addLine(out, indent, bytesToString(in))
+			f.addValue(out, indent, "", bytesToString(in))
 			return nil
 		}
 		in = rest
@@ -307,7 +345,7 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 			// Otherwise, we must write a raw `80` literal. Write
 			// the body to a buffer so we may decide this later.
 			var child bytes.Buffer
-			in = derToASCIIImpl(&child, in, indent+1, true)
+			in = f.derToASCIIImpl(&child, in, indent+1, true)
 			if startsWithEOC(in) {
 				addLine(out, indent, fmt.Sprintf("%s indefinite {", tagToString(elem.tag)))
 				out.Write(child.Bytes())
@@ -336,7 +374,7 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 		if elem.tag.Constructed {
 			// If the element is constructed, recurse.
 			addLine(out, indent, header)
-			derToASCIIImpl(out, elem.body, indent+1, false)
+			f.derToASCIIImpl(out, elem.body, indent+1, false)
 			addLine(out, indent, "}")
 		} else {
 			// The element is primitive. By default, emit the body
@@ -351,14 +389,14 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 			name, _, _ := elem.tag.GetAlias()
 			switch name {
 			case "INTEGER":
-				addLine(out, indent, fmt.Sprintf("%s %s }", header, integerToString(elem.body)))
+				f.addValue(out, indent, header, integerToString(elem.body))
 			case "OBJECT_IDENTIFIER":
 				if name, ok := objectIdentifierToName(elem.body); ok {
 					addLine(out, indent, fmt.Sprintf("# %s", name))
 				}
-				addLine(out, indent, fmt.Sprintf("%s %s }", header, objectIdentifierToString(elem.body)))
+				f.addValue(out, indent, header, objectIdentifierToString(elem.body))
 			case "RELATIVE_OID":
-				addLine(out, indent, fmt.Sprintf("%s %s }", header, relativeOIDToString(elem.body)))
+				f.addValue(out, indent, header, relativeOIDToString(elem.body))
 			case "BOOLEAN":
 				var encoded string
 				if len(elem.body) == 1 && elem.body[0] == 0x00 {
@@ -368,7 +406,7 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 				} else {
 					encoded = bytesToHexString(elem.body)
 				}
-				addLine(out, indent, fmt.Sprintf("%s %s }", header, encoded))
+				f.addValue(out, indent, header, encoded)
 			case "BIT_STRING":
 				if len(elem.body) > 1 && elem.body[0] == 0 && isMadeOfElements(elem.body[1:]) {
 					// X.509 signatures and SPKIs are always logically treated
@@ -379,7 +417,7 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 					// Emit number of unused bits.
 					addLine(out, indent+1, "`00`")
 					// Emit the remaining as a DER element.
-					derToASCIIImpl(out, elem.body[1:], indent+1, false) // Adds a trailing newline.
+					f.derToASCIIImpl(out, elem.body[1:], indent+1, false) // Adds a trailing newline.
 					addLine(out, indent, "}")
 				} else if len(elem.body) == 1 && elem.body[0] == 0 {
 					addLine(out, indent, fmt.Sprintf("%s b`` }", header))
@@ -414,9 +452,9 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 					addLine(out, indent, fmt.Sprintf("%s b`%s` }", header, bits))
 				} else if len(elem.body) > 1 && elem.body[0] < 8 {
 					// The first byte is the number of unused bits.
-					addLine(out, indent, fmt.Sprintf("%s %s %s }", header, bytesToString(elem.body[:1]), bytesToString(elem.body[1:])))
+					f.addValue(out, indent, header, bytesToString(elem.body[:1]), bytesToString(elem.body[1:]))
 				} else {
-					addLine(out, indent, fmt.Sprintf("%s %s }", header, bytesToString(elem.body)))
+					f.addValue(out, indent, header, bytesToString(elem.body))
 				}
 			case "BMPString":
 				addLine(out, indent, fmt.Sprintf("%s %s }", header, bytesToUTF16String(elem.body)))
@@ -426,10 +464,10 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 				// Keep parsing if the body looks like ASN.1.
 				if isMadeOfElements(elem.body) {
 					addLine(out, indent, header)
-					derToASCIIImpl(out, elem.body, indent+1, false)
+					f.derToASCIIImpl(out, elem.body, indent+1, false)
 					addLine(out, indent, "}")
 				} else {
-					addLine(out, indent, fmt.Sprintf("%s %s }", header, bytesToString(elem.body)))
+					f.addValue(out, indent, header, bytesToString(elem.body))
 				}
 			}
 		}
@@ -437,8 +475,8 @@ func derToASCIIImpl(out *bytes.Buffer, in []byte, indent int, stopAtEOC bool) []
 	return nil
 }
 
-func derToASCII(in []byte) string {
+func (f formatter) derToASCII(in []byte) string {
 	var out bytes.Buffer
-	derToASCIIImpl(&out, in, 0, false)
+	f.derToASCIIImpl(&out, in, 0, false)
 	return out.String()
 }
